@@ -8,6 +8,7 @@
  "field_order": [
   "admission_details",
   "patient",
+  "patient_name",
   "doctor",
   "department",
   "admission_date",
@@ -52,6 +53,15 @@
    "label": "Patient",
    "options": "Patient",
    "reqd": 1
+  },
+  {
+   "fieldname": "patient_name",
+   "fieldtype": "Data",
+   "label": "Patient Name",
+   "fetch_from": "patient.patient_name",
+   "fetch_if_empty": 1,
+   "read_only": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "doctor",
@@ -246,7 +256,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-21 22:18:06.023950",
+ "modified": "2026-12-02 12:41:12.536477",
  "modified_by": "Administrator",
  "module": "Sunrise Hospital Management",
  "name": "Patient Admission",
@@ -265,8 +275,9 @@
  ],
  "row_format": "Dynamic",
  "rows_threshold_for_grid_search": 20,
+ "show_title_field_in_link": 1,
  "sort_field": "creation",
  "sort_order": "DESC",
  "states": [],
- "title_field": "patient"
+ "title_field": "patient_name"
 }

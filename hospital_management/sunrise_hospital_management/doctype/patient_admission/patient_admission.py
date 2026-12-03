@@ -28,6 +28,7 @@ class PatientAdmission(Document):
 
     # Validate patient
     def validate_patient(self):
+
         patient = frappe.get_doc("Patient", self.patient)
 
         if not patient.is_active:
@@ -51,6 +52,7 @@ class PatientAdmission(Document):
 
     # Validate doctor
     def validate_doctor(self):
+
         doctor = frappe.get_doc("Doctor", self.doctor)
 
         if not doctor.is_active:
@@ -219,10 +221,10 @@ class PatientAdmission(Document):
                 "Available"
             )
 
+    # --------------------------------------------------
+    # FINAL ADMISSION BILLING
+    # --------------------------------------------------
 
-
-
-    # Create Sales Invoice for final admission charges
     @frappe.whitelist()
     def create_sales_invoice(self):
 
@@ -234,7 +236,7 @@ class PatientAdmission(Document):
                 _("Only admitted patients can be billed.")
             )
 
-        # Discharge date is required to calculate final room charges
+        # Discharge date is required for final room charges
         if not self.discharge_date:
             frappe.throw(
                 _("Please enter the discharge date before generating the final bill.")
@@ -261,32 +263,62 @@ class PatientAdmission(Document):
                 _("The linked ERPNext Customer does not exist.")
             )
 
-        # Calculate treatment charges from Treatment Records
-        treatment_result = frappe.db.sql(
-            """
-            SELECT COALESCE(SUM(treatment_charges), 0)
-            FROM `tabTreatment Record`
-            WHERE patient_admission = %s
-            """,
-            (self.name,)
+        # --------------------------------------------------
+        # 1. GET SUBMITTED TREATMENT RECORDS
+        # --------------------------------------------------
+
+        treatments = frappe.get_all(
+            "Treatment Record",
+            filters={
+                "patient_admission": self.name,
+                "docstatus": 1
+            },
+            fields=[
+                "name",
+                "treatment_type",
+                "treatment_date",
+                "treatment_charges"
+            ],
+            order_by="treatment_date asc, creation asc"
         )
 
-        self.treatment_charges = flt(treatment_result[0][0])
-
-        # Calculate medicine charges from submitted Medicine Usage
-        medicine_result = frappe.db.sql(
-            """
-            SELECT COALESCE(SUM(total_medicine_charges), 0)
-            FROM `tabMedicine Usage`
-            WHERE patient_admission = %s
-            AND docstatus = 1
-            """,
-            (self.name,)
+        self.treatment_charges = sum(
+            flt(row.treatment_charges)
+            for row in treatments
         )
 
-        self.medicine_charges = flt(medicine_result[0][0])
+        # --------------------------------------------------
+        # 2. GET SUBMITTED MEDICINE USAGE RECORDS
+        # --------------------------------------------------
 
-        # Calculate final room and admission charges
+        medicine_usages = frappe.get_all(
+            "Medicine Usage",
+            filters={
+                "patient_admission": self.name,
+                "docstatus": 1
+            },
+            fields=[
+                "name",
+                "item_code",
+                "warehouse",
+                "batch_no",
+                "qty",
+                "rate",
+                "total_medicine_charges",
+                "usage_date"
+            ],
+            order_by="usage_date asc, creation asc"
+        )
+
+        self.medicine_charges = sum(
+            flt(row.total_medicine_charges)
+            for row in medicine_usages
+        )
+
+        # --------------------------------------------------
+        # 3. RECALCULATE ROOM AND ADMISSION CHARGES
+        # --------------------------------------------------
+
         self.set_room_charge()
         self.calculate_charges()
 
@@ -295,7 +327,216 @@ class PatientAdmission(Document):
                 _("Total admission charges must be greater than zero.")
             )
 
-        # Get company
+        # --------------------------------------------------
+        # 4. VALIDATE MEDICINE USAGE VALUES
+        # Supports multi-item and legacy single-item records.
+        # --------------------------------------------------
+
+        medicine_invoice_lines = []
+
+        for usage in medicine_usages:
+
+            # Load the full document because multi-item medicines are stored
+            # in the Medicine Usage child table, not in the parent rate field.
+            usage_doc = frappe.get_doc("Medicine Usage", usage.name)
+
+            if usage_doc.medicine_items:
+                child_amount_total = 0
+
+                for row_no, usage_row in enumerate(
+                    usage_doc.medicine_items, start=1
+                ):
+                    qty = flt(usage_row.qty)
+                    rate = flt(usage_row.rate)
+                    recorded_amount = flt(usage_row.amount)
+                    calculated_amount = flt(qty * rate, 2)
+
+                    if not usage_row.item_code:
+                        frappe.throw(
+                            _("Medicine Usage {0}, row {1}: select an item.")
+                            .format(usage.name, row_no)
+                        )
+
+                    if qty <= 0:
+                        frappe.throw(
+                            _("Medicine Usage {0}, row {1}: invalid quantity.")
+                            .format(usage.name, row_no)
+                        )
+
+                    if rate <= 0:
+                        frappe.throw(
+                            _(
+                                "Medicine Usage {0}, row {1}: no valid patient "
+                                "charge rate is recorded."
+                            ).format(usage.name, row_no)
+                        )
+
+                    if abs(recorded_amount - calculated_amount) > 0.01:
+                        frappe.throw(
+                            _(
+                                "Medicine Usage {0}, row {1}: patient amount "
+                                "does not match quantity multiplied by rate."
+                            ).format(usage.name, row_no)
+                        )
+
+                    item = frappe.db.get_value(
+                        "Item",
+                        usage_row.item_code,
+                        [
+                            "item_name",
+                            "disabled",
+                            "is_sales_item",
+                            "stock_uom"
+                        ],
+                        as_dict=True
+                    )
+
+                    if not item:
+                        frappe.throw(
+                            _("Medicine item {0} does not exist.")
+                            .format(usage_row.item_code)
+                        )
+
+                    if item.disabled:
+                        frappe.throw(
+                            _("Medicine item {0} is disabled.")
+                            .format(usage_row.item_code)
+                        )
+
+                    if not item.is_sales_item:
+                        frappe.throw(
+                            _("Medicine item {0} is not enabled as a Sales Item.")
+                            .format(usage_row.item_code)
+                        )
+
+                    if not usage_row.warehouse:
+                        frappe.throw(
+                            _(
+                                "Medicine Usage {0}, row {1}: source warehouse "
+                                "is missing."
+                            ).format(usage.name, row_no)
+                        )
+
+                    child_amount_total += recorded_amount
+
+                    medicine_invoice_lines.append({
+                        "item_code": usage_row.item_code,
+                        "qty": qty,
+                        "rate": rate,
+                        "uom": usage_row.uom or item.stock_uom,
+                        "conversion_factor": 1,
+                        "warehouse": usage_row.warehouse,
+                        "description": (
+                            f"Medicine: {item.item_name} | "
+                            f"Usage: {usage.name} | "
+                            f"Batch: {usage_row.batch_no or '-'} | "
+                            f"Date: {usage_doc.usage_date}"
+                        )
+                    })
+
+                # Confirm that the child-row amounts match the parent total.
+                if abs(
+                    flt(usage.total_medicine_charges) - child_amount_total
+                ) > 0.01:
+                    frappe.throw(
+                        _(
+                            "Medicine Usage {0}: the sum of item-row amounts "
+                            "does not match Total Medicine Charges."
+                        ).format(usage.name)
+                    )
+
+                # Do not process the legacy parent-level rate for this record.
+                continue
+
+            # Legacy compatibility: older records store one item on the parent.
+            qty = flt(usage.qty)
+            rate = flt(usage.rate)
+            recorded_amount = flt(usage.total_medicine_charges)
+            calculated_amount = flt(qty * rate, 2)
+
+            if qty <= 0:
+                frappe.throw(
+                    _("Medicine Usage {0} has an invalid quantity.")
+                    .format(usage.name)
+                )
+
+            if rate <= 0:
+                frappe.throw(
+                    _(
+                        "Medicine Usage {0} has no valid recorded rate. "
+                        "Correct the Medicine Usage before generating the bill."
+                    ).format(usage.name)
+                )
+
+            if abs(recorded_amount - calculated_amount) > 0.01:
+                frappe.throw(
+                    _(
+                        "Medicine Usage {0} has an amount that does not match "
+                        "its quantity and rate. Please correct it before billing."
+                    ).format(usage.name)
+                )
+
+            if not usage.item_code:
+                frappe.throw(
+                    _("Medicine Usage {0} has no medicine item selected.")
+                    .format(usage.name)
+                )
+
+            item = frappe.db.get_value(
+                "Item",
+                usage.item_code,
+                [
+                    "item_name",
+                    "disabled",
+                    "is_sales_item",
+                    "stock_uom"
+                ],
+                as_dict=True
+            )
+
+            if not item:
+                frappe.throw(
+                    _("Medicine item {0} does not exist.")
+                    .format(usage.item_code)
+                )
+
+            if item.disabled:
+                frappe.throw(
+                    _("Medicine item {0} is disabled.")
+                    .format(usage.item_code)
+                )
+
+            if not item.is_sales_item:
+                frappe.throw(
+                    _("Medicine item {0} is not enabled as a Sales Item.")
+                    .format(usage.item_code)
+                )
+
+            if not usage.warehouse:
+                frappe.throw(
+                    _("Medicine Usage {0} has no source warehouse.")
+                    .format(usage.name)
+                )
+
+            medicine_invoice_lines.append({
+                "item_code": usage.item_code,
+                "qty": qty,
+                "rate": rate,
+                "uom": item.stock_uom,
+                "conversion_factor": 1,
+                "warehouse": usage.warehouse,
+                "description": (
+                    f"Medicine: {item.item_name} | "
+                    f"Usage: {usage.name} | "
+                    f"Batch: {usage.batch_no or '-'} | "
+                    f"Date: {usage.usage_date}"
+                )
+            })
+
+        # --------------------------------------------------
+        # 5. CHECK COMPANY
+        # --------------------------------------------------
+
         company = frappe.defaults.get_user_default("Company")
 
         if not company or not frappe.db.exists("Company", company):
@@ -303,7 +544,10 @@ class PatientAdmission(Document):
                 _("Please configure a valid default Company.")
             )
 
-        # Create Sales Invoice
+        # --------------------------------------------------
+        # 6. CREATE SALES INVOICE
+        # --------------------------------------------------
+
         invoice = frappe.new_doc("Sales Invoice")
 
         invoice.company = company
@@ -311,49 +555,164 @@ class PatientAdmission(Document):
         invoice.posting_date = frappe.utils.today()
         invoice.selling_price_list = "Standard Selling"
 
-        # Prepare admission charge items
-        charge_items = [
-            ("ROOM-CHARGE", flt(self.total_room_charges)),
-            ("TREATMENT-CHARGE", flt(self.treatment_charges)),
-            ("MEDICINE-CHARGE", flt(self.medicine_charges))
-        ]
+        # Medicine Usage already creates Stock Entries.
+        # Do not issue stock again from the Sales Invoice.
+        invoice.update_stock = 0
+        invoice.is_pos = 0
 
-        for item_code, amount in charge_items:
+        invoice_lines = []
+
+        # --------------------------------------------------
+        # ROOM CHARGE LINE
+        # --------------------------------------------------
+
+        stay_days = int(flt(self.total_stay_days))
+        daily_rate = flt(self.daily_room_charge)
+
+        if daily_rate > 0 and stay_days > 0:
+
+            if not frappe.db.exists("Item", "ROOM-CHARGE"):
+                frappe.throw(
+                    _("Billing item ROOM-CHARGE does not exist.")
+                )
+
+            invoice_lines.append({
+                "item_code": "ROOM-CHARGE",
+                "qty": stay_days,
+                "rate": daily_rate,
+                "description": (
+                    f"Room: {self.room or '-'} | "
+                    f"Stay: {stay_days} day(s) | "
+                    f"Daily charge: {daily_rate}"
+                )
+            })
+
+        # --------------------------------------------------
+        # TREATMENT CHARGE LINES
+        # --------------------------------------------------
+
+        for treatment in treatments:
+
+            amount = flt(treatment.treatment_charges)
+
+            if amount < 0:
+                frappe.throw(
+                    _("Treatment Record {0} has a negative charge.")
+                    .format(treatment.name)
+                )
 
             if amount > 0:
 
-                if not frappe.db.exists("Item", item_code):
+                if not frappe.db.exists("Item", "TREATMENT-CHARGE"):
                     frappe.throw(
-                        _("Billing item {0} does not exist.")
-                        .format(item_code)
+                        _("Billing item TREATMENT-CHARGE does not exist.")
                     )
 
-                invoice.append("items", {
-                    "item_code": item_code,
+                invoice_lines.append({
+                    "item_code": "TREATMENT-CHARGE",
                     "qty": 1,
-                    "rate": amount
+                    "rate": amount,
+                    "description": (
+                        f"Treatment: {treatment.treatment_type or '-'} | "
+                        f"Record: {treatment.name} | "
+                        f"Date: {treatment.treatment_date}"
+                    )
                 })
+
+        # --------------------------------------------------
+        # MEDICINE CHARGE LINES
+        # --------------------------------------------------
+
+        invoice_lines.extend(medicine_invoice_lines)
+
+        if not invoice_lines:
+            frappe.throw(
+                _("No billable admission charges were found.")
+            )
+
+        # --------------------------------------------------
+        # 7. ADD ALL ITEMS TO SALES INVOICE
+        # --------------------------------------------------
+
+        for line in invoice_lines:
+
+            invoice_item = {
+                "item_code": line["item_code"],
+                "qty": line["qty"],
+                "rate": line["rate"],
+                "price_list_rate": line["rate"],
+                "description": line["description"]
+            }
+
+            if line.get("uom"):
+                invoice_item["uom"] = line["uom"]
+
+            if line.get("conversion_factor"):
+                invoice_item["conversion_factor"] = line["conversion_factor"]
+
+            if line.get("warehouse"):
+                invoice_item["warehouse"] = line["warehouse"]
+
+            invoice.append("items", invoice_item)
 
         # Fetch accounting defaults
         invoice.set_missing_values()
 
-        # Restore the calculated admission charges
-        for invoice_item in invoice.items:
+        # Ensure invoice item count has not changed
+        if len(invoice.items) != len(invoice_lines):
+            frappe.throw(
+                _(
+                    "Invoice item rows changed during calculation. "
+                    "Please check the invoice setup."
+                )
+            )
 
-            for item_code, amount in charge_items:
+        # Restore the exact quantities and recorded rates
+        for index, line in enumerate(invoice_lines):
 
-                if invoice_item.item_code == item_code:
-                    invoice_item.rate = amount
-                    invoice_item.price_list_rate = amount
+            invoice_item = invoice.items[index]
 
+            invoice_item.qty = line["qty"]
+            invoice_item.rate = line["rate"]
+            invoice_item.price_list_rate = line["rate"]
+            invoice_item.discount_percentage = 0
+            invoice_item.discount_amount = 0
+            invoice_item.description = line["description"]
+
+            if line.get("uom"):
+                invoice_item.uom = line["uom"]
+
+            if line.get("conversion_factor"):
+                invoice_item.conversion_factor = line["conversion_factor"]
+
+            if line.get("warehouse"):
+                invoice_item.warehouse = line["warehouse"]
+
+        # Calculate invoice totals
         invoice.calculate_taxes_and_totals()
 
-        # Save as Draft for review
+        # Verify invoice item total against admission total
+        if abs(
+            flt(invoice.total) - flt(self.total_admission_charges)
+        ) > 0.01:
+            frappe.throw(
+                _(
+                    "The invoice item total does not match the admission "
+                    "charge total. Please review all charges."
+                )
+            )
+
+        # --------------------------------------------------
+        # 8. SAVE AS DRAFT
+        # --------------------------------------------------
+
         invoice.insert()
 
         # Link invoice to Patient Admission
         self.sales_invoice = invoice.name
         self.payment_status = "Not Billed"
+        self.payment_verified = 0
+
         self.save()
 
         return invoice.name

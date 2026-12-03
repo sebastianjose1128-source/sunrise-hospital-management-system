@@ -1,4 +1,6 @@
 import frappe
+from hospital_management.sunrise_hospital_management.doctype.doctor_leave_application.doctor_leave_application import get_approved_leave_for_slot
+from hospital_management.sunrise_hospital_management.doctor_availability import is_slot_available
 from frappe.model.document import Document
 from frappe.utils import get_datetime, now_datetime
 
@@ -8,6 +10,8 @@ class DoctorAppointment(Document):
     def validate(self):
         self.validate_appointment_datetime()
         self.validate_doctor_details()
+        self.validate_doctor_leave()
+        self.validate_consultation_schedule()
         self.validate_doctor_availability()
 
     # 1. Validate Appointment Date and Time
@@ -70,8 +74,8 @@ class DoctorAppointment(Document):
         # Automatically fetch consultation fee
         self.consultation_fee = doctor.consultation_fee
 
-    # 3. Prevent Duplicate Doctor Appointments
-    def validate_doctor_availability(self):
+    # 3. Prevent appointments during approved doctor leave
+    def validate_doctor_leave(self):
 
         if not all([
             self.doctor,
@@ -83,14 +87,154 @@ class DoctorAppointment(Document):
         if self.appointment_status == "Cancelled":
             return
 
+        # Do not block ordinary updates to an unchanged appointment.
+        if not self.is_new():
+
+            previous = frappe.db.get_value(
+                "Doctor Appointment",
+                self.name,
+                ["doctor", "appointment_date", "appointment_time"],
+                as_dict=True
+            )
+
+            if previous:
+
+                current_datetime = get_datetime(
+                    f"{self.appointment_date} {self.appointment_time}"
+                )
+
+                previous_datetime = get_datetime(
+                    f"{previous.appointment_date} "
+                    f"{previous.appointment_time}"
+                )
+
+                if (
+                    previous.doctor == self.doctor
+                    and current_datetime == previous_datetime
+                ):
+                    return
+
+        leave_name = get_approved_leave_for_slot(
+            self.doctor,
+            self.appointment_date,
+            self.appointment_time
+        )
+
+        if leave_name:
+
+            frappe.throw(
+                "This doctor is on approved leave during the selected "
+                f"appointment time. Leave reference: {leave_name}. "
+                "Please choose another available doctor or date."
+            )
+
+    # 3. Validate the appointment against the doctor's consultation schedule
+    def validate_consultation_schedule(self):
+
+        if not all([
+            self.doctor,
+            self.appointment_date,
+            self.appointment_time
+        ]):
+            return
+
+        if self.appointment_status == "Cancelled":
+            return
+
+        exclude_appointment = None
+
+        if not self.is_new():
+
+            previous = frappe.db.get_value(
+                "Doctor Appointment",
+                self.name,
+                [
+                    "doctor",
+                    "appointment_date",
+                    "appointment_time",
+                    "appointment_status"
+                ],
+                as_dict=True
+            )
+
+            if previous:
+
+                unchanged = (
+                    previous.doctor == self.doctor
+                    and str(previous.appointment_date) == str(self.appointment_date)
+                    and str(previous.appointment_time) == str(self.appointment_time)
+                )
+
+                active_previous_status = previous.appointment_status in (
+                    "Scheduled", "Confirmed", "Checked In"
+                )
+
+                if unchanged and active_previous_status:
+                    return
+
+                exclude_appointment = self.name
+
+        is_available, availability = is_slot_available(
+            self.doctor,
+            self.appointment_date,
+            self.appointment_time,
+            exclude_appointment=exclude_appointment
+        )
+
+        if not is_available:
+
+            status = availability.get("status")
+
+            if status == "no_schedule":
+                frappe.throw(
+                    "No consultation schedule is configured for this doctor "
+                    "on the selected date."
+                )
+
+            if status == "on_leave":
+                frappe.throw(
+                    "This doctor is on approved leave during the selected "
+                    "appointment time."
+                )
+
+            if status == "fully_booked":
+                frappe.throw(
+                    "This doctor's appointment slots are fully booked "
+                    "for the selected date."
+                )
+
+            frappe.throw(
+                "The selected time is not an available consultation slot. "
+                "Please choose an available date and time."
+            )
+
+    # 3. Prevent Duplicate Doctor Appointments
+    def validate_doctor_availability(self):
+        if not all([
+            self.doctor,
+            self.appointment_date,
+            self.appointment_time
+        ]):
+            return
+
+        # Only appointments in these states occupy consultation slots.
+        active_statuses = [
+            "Scheduled",
+            "Confirmed",
+            "Checked In"
+        ]
+
+        if self.appointment_status not in active_statuses:
+            return
+
         filters = {
             "doctor": self.doctor,
             "appointment_date": self.appointment_date,
             "appointment_time": self.appointment_time,
-            "appointment_status": ["!=", "Cancelled"]
+            "appointment_status": ["in", active_statuses]
         }
 
-        # Exclude current appointment when editing
+        # Exclude the current appointment when editing.
         if not self.is_new():
             filters["name"] = ["!=", self.name]
 
@@ -100,13 +244,10 @@ class DoctorAppointment(Document):
         )
 
         if existing_appointment:
-
             frappe.throw(
-                "This doctor already has an appointment "
+                "This doctor already has an active appointment "
                 "scheduled for the selected date and time."
             )
-
-
 
 
     # 4. Create Sales Invoice

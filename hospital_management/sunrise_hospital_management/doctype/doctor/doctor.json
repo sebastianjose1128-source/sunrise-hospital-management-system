@@ -17,7 +17,9 @@
   "consultation_fee",
   "phone_number",
   "email",
-  "is_active"
+  "is_active",
+  "consultation_schedule_section",
+  "consultation_schedule"
  ],
  "fields": [
   {
@@ -100,6 +102,18 @@
    "fieldtype": "Check",
    "in_list_view": 1,
    "label": "Is Active"
+  },
+  {
+   "fieldname": "consultation_schedule_section",
+   "fieldtype": "Section Break",
+   "label": "Consultation Schedule"
+  },
+  {
+   "fieldname": "consultation_schedule",
+   "fieldtype": "Table",
+   "label": "Weekly Consultation Sessions",
+   "options": "Doctor Consultation Schedule",
+   "description": "Add one row per weekly consultation session. Create separate rows for morning and afternoon sessions."
   }
  ],
  "grid_page_length": 50,

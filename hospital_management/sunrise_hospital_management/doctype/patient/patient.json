@@ -78,7 +78,7 @@
   },
   {
    "fieldname": "mobile_number",
-   "fieldtype": "Data",
+   "fieldtype": "Phone",
    "in_list_view": 1,
    "label": "Mobile Number",
    "length": 20
@@ -195,7 +195,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-20 18:14:25.792919",
+ "modified": "2026-11-29 17:59:09.943981",
  "modified_by": "Administrator",
  "module": "Sunrise Hospital Management",
  "name": "Patient",

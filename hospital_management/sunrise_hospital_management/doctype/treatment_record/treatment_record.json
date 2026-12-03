@@ -9,11 +9,12 @@
   "treatment_details",
   "patient_admission",
   "patient",
-  "doctor",
   "treatment_date",
   "treatment_type",
   "treatment_description",
-  "treatment_charges"
+  "treatment_charges",
+  "amended_from",
+  "doctor"
  ],
  "fields": [
   {
@@ -39,9 +40,9 @@
   {
    "fieldname": "doctor",
    "fieldtype": "Link",
+   "in_list_view": 1,
    "label": "Doctor",
-   "options": "Doctor",
-   "read_only": 1
+   "options": "Doctor"
   },
   {
    "fieldname": "treatment_date",
@@ -66,16 +67,28 @@
    "reqd": 1
   },
   {
+   "fetch_from": "doctor.consultation_fee",
    "fieldname": "treatment_charges",
    "fieldtype": "Currency",
    "label": "Treatment Charges",
    "reqd": 1
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Treatment Record",
+   "print_hide": 1,
+   "read_only": 1,
+   "search_index": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
+ "is_submittable": 1,
  "links": [],
- "modified": "2026-11-21 23:18:21.327397",
+ "modified": "2026-12-02 14:23:40.342056",
  "modified_by": "Administrator",
  "module": "Sunrise Hospital Management",
  "name": "Treatment Record",

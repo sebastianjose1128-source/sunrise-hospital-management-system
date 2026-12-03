@@ -8,6 +8,7 @@
  "field_order": [
   "patient_details_section",
   "patient_name",
+  "mobile_country",
   "mobile_number",
   "email",
   "date_of_birth",
@@ -41,6 +42,15 @@
    "in_list_view": 1,
    "label": "Mobile Number",
    "reqd": 1
+  },
+  {
+   "fieldname": "mobile_country",
+   "fieldtype": "Link",
+   "label": "Country / Calling Code",
+   "options": "Country",
+   "default": "India",
+   "reqd": 1,
+   "description": "Select the country for this mobile number."
   },
   {
    "fieldname": "email",
@@ -92,7 +102,7 @@
    "fieldname": "appointment_time",
    "fieldtype": "Select",
    "label": "Available Time Slot",
-   "options": "09:00 AM\n10:00 AM\n11:00 AM\n02:00 PM\n03:00 PM",
+   "options": "",
    "reqd": 1
   },
   {

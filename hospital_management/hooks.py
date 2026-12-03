@@ -320,3 +320,42 @@ fixtures = [
         ]
     }
 ]
+
+
+# Doctor Appointment access restrictions
+permission_query_conditions = {
+    "Doctor Appointment":
+        "hospital_management.sunrise_hospital_management.permissions."
+        "get_doctor_appointment_query_conditions"
+}
+
+has_permission = {
+    "Doctor Appointment":
+        "hospital_management.sunrise_hospital_management.permissions."
+        "has_doctor_appointment_permission"
+}
+
+
+# Doctor Appointment user-friendly Desk interface
+
+doctype_js = {
+    "Doctor Appointment":
+        "sunrise_hospital_management/doctype/doctor_appointment/doctor_appointment.js"
+}
+
+doctype_list_js = {
+    "Doctor Appointment":
+        "sunrise_hospital_management/doctype/doctor_appointment/doctor_appointment_list.js"
+}
+
+
+# Sunrise Hospital custom dashboard
+
+page_js = {
+    "sunrise-dashboard": "public/js/sunrise_dashboard.js"
+}
+
+# Global Sunrise Hospital Desk sidebar branding
+app_include_js = [
+    "/assets/hospital_management/js/sunrise_sidebar.js"
+]

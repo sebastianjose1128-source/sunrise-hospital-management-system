@@ -9,10 +9,12 @@ def update_admission_treatment_charges(admission_name, exclude_name=None):
     if not admission_name:
         return
 
+    # Count only submitted Treatment Records
     query = """
         SELECT COALESCE(SUM(treatment_charges), 0)
         FROM `tabTreatment Record`
         WHERE patient_admission = %s
+        AND docstatus = 1
     """
 
     values = [admission_name]
@@ -21,9 +23,16 @@ def update_admission_treatment_charges(admission_name, exclude_name=None):
         query += " AND name != %s"
         values.append(exclude_name)
 
-    result = frappe.db.sql(query, values)
+    result = frappe.db.sql(
+        query,
+        values,
+        as_list=True
+    )
 
     total_treatment = flt(result[0][0])
+
+    if not frappe.db.exists("Patient Admission", admission_name):
+        return
 
     admission = frappe.get_doc(
         "Patient Admission",
@@ -49,7 +58,12 @@ def update_admission_treatment_charges(admission_name, exclude_name=None):
 
 class TreatmentRecord(Document):
 
+    # --------------------------------------------------
+    # VALIDATION
+    # --------------------------------------------------
+
     def validate(self):
+
         self.validate_admission()
         self.fetch_patient_and_doctor()
         self.validate_treatment_date()
@@ -111,19 +125,49 @@ class TreatmentRecord(Document):
                     _("Treatment date cannot be after discharge date.")
                 )
 
-    # Validate treatment charges
+    # Validate and automatically calculate treatment charges
     def validate_charges(self):
 
+        # Automatically calculate Consultation charges
+        if self.treatment_type == "Consultation":
+
+            if not self.doctor:
+                frappe.throw(
+                    _("A doctor must be assigned to this admission.")
+                )
+
+            consultation_fee = frappe.db.get_value(
+                "Doctor",
+                self.doctor,
+                "consultation_fee"
+            )
+
+            consultation_fee = flt(consultation_fee)
+
+            if consultation_fee <= 0:
+                frappe.throw(
+                    _("The selected doctor's consultation fee "
+                      "must be greater than zero.")
+                )
+
+            # Prevent manual modification of Consultation charges
+            self.treatment_charges = consultation_fee
+
+        # Validate all treatment charges
         if flt(self.treatment_charges) < 0:
             frappe.throw(
                 _("Treatment charges cannot be negative.")
             )
 
-    # Synchronise charges with Patient Admission
+    # --------------------------------------------------
+    # CHARGE SYNCHRONISATION
+    # --------------------------------------------------
+
     def on_update(self):
 
         old_doc = self.get_doc_before_save()
 
+        # Recalculate the old admission if the admission was changed
         if (
             old_doc
             and old_doc.patient_admission != self.patient_admission
@@ -133,11 +177,26 @@ class TreatmentRecord(Document):
                 exclude_name=self.name
             )
 
+        # Recalculate the current admission
         update_admission_treatment_charges(
             self.patient_admission
         )
 
-    # Recalculate charges when a treatment record is deleted
+    # Recalculate after a Treatment Record is submitted
+    def on_submit(self):
+
+        update_admission_treatment_charges(
+            self.patient_admission
+        )
+
+    # Recalculate after a Treatment Record is cancelled
+    def on_cancel(self):
+
+        update_admission_treatment_charges(
+            self.patient_admission
+        )
+
+    # Recalculate after a Treatment Record is deleted
     def on_trash(self):
 
         update_admission_treatment_charges(
